@@ -875,7 +875,7 @@ def list_my_schedules(worker, schedule_status=None, booking_id=None, tab=None, d
         queryset = queryset.filter(scheduled_start__date__lte=date_to)
 
     if tab is None:
-        return queryset.order_by('scheduled_start')
+        return queryset.order_by('scheduled_start', 'id')
 
     S = BookingSchedule.Status
     queryset = _annotate_my_progress(queryset, worker)

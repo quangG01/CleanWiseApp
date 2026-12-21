@@ -190,6 +190,60 @@ def redo_earnings(complaint):
     }
 
 
+def service_matches(complaint, proposal, schedule):
+    return (schedule.booking.customer_id == complaint.reporter_id
+            and schedule.booking.service_id == complaint.booking.service_id
+            and schedule.scheduled_start == proposal.scheduled_start)
+
+
+REDO_COMPLETION_ERRORS = {
+    'NOT_SCHEDULED': 'Cần liên kết buổi thực hiện phương án.',
+    'INVALID_SCHEDULE': 'Buổi thực hiện phải khớp khách, dịch vụ và lịch đã xác nhận.',
+    'INACTIVE': 'Buổi làm lại đã bị hủy hoặc bỏ lỡ. Cần cập nhật phương án.',
+    'WAITING_WORKER': 'Buổi làm lại chưa có nhân viên nhận.',
+    'WAITING_INVITATION': 'Buổi làm lại chưa có nhân viên nhận.',
+    'WAITING_SERVICE': 'Buổi làm lại phải hoàn thành và có giá bằng 0.',
+    'INVALID_FREE_SERVICE': 'Buổi làm lại phải hoàn thành và có giá bằng 0.',
+    'WAITING_EARNING': 'Chưa ghi nhận tiền công cho nhân viên làm lại.',
+}
+
+
+def redo_completion_state(complaint, proposal, schedule):
+    if not schedule:
+        return 'NOT_SCHEDULED', None
+    if not service_matches(complaint, proposal, schedule):
+        return 'INVALID_SCHEDULE', None
+    if schedule.status in (BookingSchedule.Status.CANCELLED, BookingSchedule.Status.MISSED):
+        return 'INACTIVE', None
+    if schedule.pk == complaint.schedule_id or schedule.booking.total_amount != Decimal(0):
+        return 'INVALID_FREE_SERVICE', None
+
+    assignment = schedule.assignments.filter(status=BookingAssignment.Status.ACCEPTED).select_related('worker').first()
+    if not assignment:
+        pending = schedule.assignments.filter(status=BookingAssignment.Status.PENDING, expired_at__gt=timezone.now()).exists()
+        return ('WAITING_INVITATION' if pending else 'WAITING_WORKER'), None
+    if schedule.status != BookingSchedule.Status.COMPLETED:
+        return 'WAITING_SERVICE', assignment
+    if not WorkerEarning.objects.filter(
+        schedule=schedule, worker_id=assignment.worker_id, wallet_credited_at__isnull=False,
+    ).exists():
+        return 'WAITING_EARNING', assignment
+    return 'READY', assignment
+
+
+def redo_completion(complaint):
+    proposal = complaint.proposals.select_related('fulfilled_schedule__booking').first()
+    if not proposal or proposal.service_action != Proposal.ServiceAction.REDO or proposal.status != Proposal.Status.ACCEPTED:
+        return None
+    schedule = proposal.fulfilled_schedule
+    state, assignment = redo_completion_state(complaint, proposal, schedule)
+    return {
+        'status': state,
+        'schedule_status': schedule.status if schedule else None,
+        'worker_name': (assignment.worker.get_full_name() or assignment.worker.username) if assignment else None,
+    }
+
+
 def confirm_service(complaint, proposal):
     if not proposal.service_action:
         return
@@ -199,22 +253,15 @@ def confirm_service(complaint, proposal):
     if redo:
         Booking.objects.select_for_update().only('id').get(pk=schedule.booking_id)
     schedule = BookingSchedule.objects.select_for_update(of=('self',)).select_related('booking').get(pk=schedule.pk)
-    require(schedule.booking.customer_id == complaint.reporter_id
-            and schedule.booking.service_id == complaint.booking.service_id
-            and schedule.scheduled_start == proposal.scheduled_start,
-            'Buổi thực hiện phải khớp khách, dịch vụ và lịch đã xác nhận.')
-    assignments = BookingAssignment.objects.filter(schedule=schedule, status=BookingAssignment.Status.ACCEPTED)
     if redo:
-        assignment = assignments.first()
-        require(assignment, 'Buổi làm lại chưa có nhân viên nhận.')
-        require(schedule.status == BookingSchedule.Status.COMPLETED and schedule.pk != complaint.schedule_id
-                and schedule.booking.total_amount == Decimal(0),
-                'Buổi làm lại phải hoàn thành và có giá bằng 0.')
-        require(WorkerEarning.objects.filter(
-            schedule=schedule, worker_id=assignment.worker_id, wallet_credited_at__isnull=False,
-        ).exists(), 'Chưa ghi nhận tiền công cho nhân viên làm lại.')
+        state, assignment = redo_completion_state(complaint, proposal, schedule)
+        if state != 'READY':
+            raise serializers.ValidationError(REDO_COMPLETION_ERRORS[state])
         proposal.worker_id = assignment.worker_id
     else:
+        require(service_matches(complaint, proposal, schedule),
+                'Buổi thực hiện phải khớp khách, dịch vụ và lịch đã xác nhận.')
+        assignments = BookingAssignment.objects.filter(schedule=schedule, status=BookingAssignment.Status.ACCEPTED)
         require(assignments.filter(worker_id=proposal.worker_id).exists(), 'Nhân viên được đề xuất chưa nhận buổi này.')
         require(schedule.pk == complaint.schedule_id
                 and schedule.status in (BookingSchedule.Status.PENDING, BookingSchedule.Status.IN_PROGRESS,
