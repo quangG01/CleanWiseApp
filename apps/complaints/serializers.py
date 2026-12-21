@@ -353,6 +353,7 @@ class ComplaintDetailSerializer(serializers.ModelSerializer):
     supplement = serializers.SerializerMethodField()
     worker_statement = serializers.SerializerMethodField()
     redo_earnings = serializers.SerializerMethodField()
+    redo_completion = serializers.SerializerMethodField()
     proposal = serializers.SerializerMethodField()
     assigned_to_name = serializers.SerializerMethodField()
     can_manage_workflow = serializers.SerializerMethodField()
@@ -377,7 +378,7 @@ class ComplaintDetailSerializer(serializers.ModelSerializer):
             'created_at', 'attachments', 'discipline_case',
             'requested_resolution', 'requested_resolution_label', 'assigned_to', 'assigned_to_name', 'assigned_at',
             'next_update_at', 'events', 'proposal', 'scheduled_start', 'actual_start', 'can_manage_workflow',
-            'schedule_status', 'supplement', 'worker_statement', 'redo_earnings',
+            'schedule_status', 'supplement', 'worker_statement', 'redo_earnings', 'redo_completion',
             'policy_snapshot', 'occurred_at', 'sla', 'can_supervise_sla',
         ]
         read_only_fields = fields
@@ -410,6 +411,13 @@ class ComplaintDetailSerializer(serializers.ModelSerializer):
         from .workflow import redo_earnings
 
         return redo_earnings(obj)
+
+    def get_redo_completion(self, obj):
+        if not self.get_can_manage_workflow(obj):
+            return None
+        from .workflow import redo_completion
+
+        return redo_completion(obj)
 
     def get_proposal(self, obj):
         proposal = obj.proposals.select_related(
